@@ -2,6 +2,7 @@
 
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {LIMIT, lengthOf, decode, correct, located} from '../lib/review.mjs';
+import {emptyHistory, remember, step} from '../lib/history.mjs';
 
 function Icon({name, size=20, className=''}) {
   const paths = {
@@ -10,6 +11,8 @@ function Icon({name, size=20, className=''}) {
     notes: <><path d="M4.5 3.5h15a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10L4 21v-3.5a2 2 0 0 1-1.5-2v-10a2 2 0 0 1 2-2Z"/><path d="M7 8.5h10M7 12.5h6"/></>,
     tick: <path d="m4.5 12.5 5 5L20 6.7" strokeWidth="2.35"/>,
     arrow: <path d="M3 12h17m-6-6 6 6-6 6"/>,
+    undo: <path d="M9 5 3.5 10.5 9 16m-5.5-5.5H14a6.5 6.5 0 0 1 6.5 6.5v1.5"/>,
+    redo: <path d="m15 5 5.5 5.5L15 16m5.5-5.5H10A6.5 6.5 0 0 0 3.5 17v1.5"/>,
     caution: <><path d="M10.3 4.7a1.95 1.95 0 0 1 3.4 0l8 13.2a1.97 1.97 0 0 1-1.7 3H4a1.97 1.97 0 0 1-1.7-3z"/><path d="M12 9v5M12 17v.1" strokeWidth="2.3"/></>,
     close: <path d="m6 6 12 12M18 6 6 18"/>,
     check: <><circle cx="12" cy="12" r="9.5"/><path d="m7.8 12.4 2.8 2.8 5.7-6.3"/></>,
@@ -117,11 +120,26 @@ function Masthead({preview,busy,disabled,onRun,onLogout,leaving}) {
 
 function Difference({item}) {
   return <div className="diff">
-    <span className="from">{item.original}</span>
+    <span className={'from'+(item.needsReview?' review':'')}>{item.original}</span>
     {item.correction !== null && <>
       <Icon name="arrow" size={19}/>
       <strong>{item.correction === '' ? '削除' : item.correction}</strong>
     </>}
+  </div>;
+}
+
+function HistoryButtons({history, disabled, onStep}) {
+  return <div className="history" role="group" aria-label="原稿の編集履歴">
+    <button type="button" disabled={disabled || !history.past.length}
+      title="一つ前に戻す" aria-label="一つ前に戻す" aria-keyshortcuts="Control+Z Meta+Z"
+      onMouseDown={e=>e.preventDefault()} onClick={()=>onStep('undo')}>
+      <Icon name="undo" size={17}/><span>戻す</span>
+    </button>
+    <button type="button" disabled={disabled || !history.future.length}
+      title="一つ後に進める" aria-label="一つ後に進める" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+      onMouseDown={e=>e.preventDefault()} onClick={()=>onStep('redo')}>
+      <Icon name="redo" size={17}/><span>進める</span>
+    </button>
   </div>;
 }
 
@@ -167,7 +185,7 @@ function ReviewDialog({item, onDismiss, onApprove}) {
 
 // Measure only the original text in a non-interactive layer. Marks are empty
 // rectangles. Suggestions are never injected into the editable document.
-function MarkedText({text, items, selected, onChange, onFocusItem, editorRef, jump}) {
+function MarkedText({text, items, selected, onChange, onCompositionStart, onCompositionEnd, onFocusItem, editorRef, jump}) {
   const meter = useRef(null);
   const plane = useRef(null);
   const [rects,setRects]=useState([]);
@@ -238,6 +256,7 @@ function MarkedText({text, items, selected, onChange, onFocusItem, editorRef, ju
     <textarea id="manuscript" className="typeset" ref={editorRef} aria-describedby="counter"
       aria-invalid={lengthOf(text)>LIMIT} spellCheck={false} autoCorrect="off" autoComplete="off" autoCapitalize="off"
       placeholder="校閲する文章を入力、または貼り付けてください。" value={text}
+      onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd}
       onScroll={sync} onClick={hit} onChange={e=>onChange(e.target.value)}/>
   </div>;
 }
@@ -296,6 +315,10 @@ export default function Editor({sample=null,expires=null}) {
   const [locked,setLocked]=useState(false);
   const [leaving,setLeaving]=useState(false);
   const [draft,setDraft]=useState(()=>initial(sample));
+  const [history,setHistory]=useState(emptyHistory);
+  const beforeInput=useRef(null);
+  const composition=useRef(null);
+  const restoring=useRef(null);
   const {text,items,state,selected}=draft;
   const [error,setError]=useState('');
   const [confirm,setConfirm]=useState(null);
@@ -309,6 +332,85 @@ export default function Editor({sample=null,expires=null}) {
   const questions=items.filter(i=>i.needsReview).length;
   const disabled=busy || !text.trim() || tooLong || !!(sample && sample.text!==text);
   useEffect(()=>()=>request.current?.abort(),[]);
+
+  function snapshot() {
+    const el=editorRef.current;
+    // An edit cancels a pending request. Undo must never restore a spinner.
+    const stable = draft.beforeRun ?? (state==='error' ? {...draft,state:'edited'} : draft);
+    return {
+      draft:stable,
+      start:el.selectionStart, end:el.selectionEnd, direction:el.selectionDirection,
+      top:el.scrollTop, sideTop:side.current.scrollTop
+    };
+  }
+
+  function commit(next, before) {
+    setHistory(h=>remember(h,before));
+    setDraft(next);
+    setJump(null);
+    setConfirm(null);
+    setError('');
+  }
+
+  function move(direction) {
+    if (locked || leaving || busy || confirm || composition.current) return;
+    const result=step(history,snapshot(),direction);
+    if (!result) return;
+    beforeInput.current=null;
+    restoring.current=result.target;
+    setHistory(result.history);
+    setDraft(result.target.draft);
+    setJump(null);
+    setError('');
+  }
+
+  useLayoutEffect(()=>{
+    const target=restoring.current;
+    if (!target || !editorRef.current) return;
+    restoring.current=null;
+    const el=editorRef.current;
+    el.setSelectionRange(target.start,target.end,target.direction);
+    el.scrollTop=target.top;
+    side.current.scrollTop=target.sideTop;
+  },[draft]);
+
+  useEffect(()=>{
+    if (!locked) return;
+    composition.current=beforeInput.current=restoring.current=null;
+    setHistory(emptyHistory());
+  },[locked]);
+
+  // Use the same history for keyboard shortcuts, the native Edit menu and
+  // the two buttons. The confirmation dialog keeps its own text input history.
+  useLayoutEffect(()=>{
+    const el=editorRef.current;
+    if (!el || confirm || leaving) return;
+    function keydown(event) {
+      if (event.defaultPrevented || event.isComposing || composition.current ||
+          event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const key=event.key.toLowerCase();
+      if (key!=='z' && !(key==='y' && event.ctrlKey && !event.shiftKey)) return;
+      event.preventDefault();
+      move(key==='y' || event.shiftKey ? 'redo' : 'undo');
+    }
+    function before(event) {
+      if (event.isComposing || composition.current) return;
+      if (event.inputType==='historyUndo' || event.inputType==='historyRedo') {
+        if (event.cancelable) {
+          event.preventDefault();
+          move(event.inputType==='historyUndo'?'undo':'redo');
+        }
+        return;
+      }
+      beforeInput.current=snapshot();
+    }
+    window.addEventListener('keydown',keydown);
+    el.addEventListener('beforeinput',before);
+    return ()=>{
+      window.removeEventListener('keydown',keydown);
+      el.removeEventListener('beforeinput',before);
+    };
+  });
 
   useEffect(()=>{
     if (sample || !until || locked) return;
@@ -347,13 +449,23 @@ export default function Editor({sample=null,expires=null}) {
     }
   }
 
-  function change(value) {
-    if (text===value) return;
+  function change(value, finish=false) {
+    const composing=composition.current;
+    if (finish) composition.current=null;
+    if (!composing && text===value) return;
+    const before=composing || beforeInput.current || snapshot();
+    beforeInput.current=null;
     request.current?.abort();
     request.current=null;
-    setConfirm(null); setJump(null);setError('');
-    if(sample && sample.text===value) setDraft(initial(sample));
-    else setDraft({text:value,items:[],selected:null,state:(state==='start' && !sample || !value)?'start':'edited'});
+    const next=sample && sample.text===value ? initial(sample) :
+      {text:value,items:[],selected:null,state:(before.draft.state==='start' && !sample || !value)?'start':'edited'};
+    // Commit a Japanese IME conversion once, without saving intermediate kana.
+    if (composing && !finish) {
+      setJump(null);setError('');
+      setDraft(next);
+    } else if (before.draft.text===value) {
+      setDraft(before.draft);
+    } else commit(next,before);
   }
 
   function focusItem(key, fromText=false) {
@@ -373,10 +485,7 @@ export default function Editor({sample=null,expires=null}) {
       const updated=correct(text,items,item.key,options);
       const next=updated.items.find(t=>t.key>item.key && t.start!==null) ??
         updated.items.find(t=>t.start!==null);
-      setDraft({...updated,state:updated.items.length?'ready':'done',selected:next?.key??null});
-      setConfirm(null);
-      setError('');
-      setJump(null);
+      commit({...updated,state:updated.items.length?'ready':'done',selected:next?.key??null},snapshot());
       return '';
     } catch (e) {
       if(!options?.approved)setError(e.message);
@@ -396,7 +505,7 @@ export default function Editor({sample=null,expires=null}) {
     setJump(null);setError('');
     const controller=new AbortController();
     request.current=controller;
-    setDraft({text,items:[],state:'busy',selected:null});
+    setDraft({text,items:[],state:'busy',selected:null,beforeRun:draft});
     try {
       if(sample) {
         // Only the offline example simulates the wait. The real workflow has no artificial delay.
@@ -438,9 +547,12 @@ export default function Editor({sample=null,expires=null}) {
       <section className="paper" aria-label="原稿">
         <div className="paper-head">
           <h2><Icon name="paper" size={21}/><label htmlFor="manuscript">原稿</label></h2>
+          <HistoryButtons history={history} disabled={busy || leaving} onStep={move}/>
           <span id="counter" className={tooLong?'over':''}><b>{size.toLocaleString('ja-JP')}</b> / 10,000字</span>
         </div>
         <MarkedText text={text} items={items} selected={selected} editorRef={editorRef} jump={jump}
+          onCompositionStart={()=>{beforeInput.current=null;composition.current=snapshot();}}
+          onCompositionEnd={e=>change(e.currentTarget.value,true)}
           onChange={change} onFocusItem={key=>focusItem(key,true)}/>
       </section>
       <aside className="sidebar" aria-labelledby="side-heading">

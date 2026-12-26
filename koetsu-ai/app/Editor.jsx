@@ -12,32 +12,102 @@ function Icon({name, size=20, className=''}) {
     arrow: <path d="M3 12h17m-6-6 6 6-6 6"/>,
     caution: <><path d="M10.3 4.7a1.95 1.95 0 0 1 3.4 0l8 13.2a1.97 1.97 0 0 1-1.7 3H4a1.97 1.97 0 0 1-1.7-3z"/><path d="M12 9v5M12 17v.1" strokeWidth="2.3"/></>,
     close: <path d="m6 6 12 12M18 6 6 18"/>,
-    spinner: <path d="M21 12a9 9 0 1 1-9-9"/>,
     check: <><circle cx="12" cy="12" r="9.5"/><path d="m7.8 12.4 2.8 2.8 5.7-6.3"/></>,
     scan: <><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M7 9h10M7 13h9M7 17h5"/></>,
   };
   return <svg className={'icon '+className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
-function Masthead({preview, busy, disabled, onRun}) {
+function Book() {
+  return <svg viewBox="0 0 44 40" width="42" height="40" fill="none" aria-hidden="true">
+    <path d="M1 9c7.6 0 14.3 2.7 20 7.8V38C15.4 33.7 8.8 31.4 1 31Z" fill="#61b7fe"/>
+    <path d="M23 16.8C28.7 11.7 35.4 9 43 9v22c-7.8.4-14.4 2.7-20 7Z" fill="#d9edff"/>
+    <path d="M6 2c5.7.9 10.7 3.4 15 7.3v20.5c-4.7-4.2-9.7-6.6-15-7.4Z" fill="#ffffff"/>
+    <path d="M38 2c-5.7.9-10.7 3.4-15 7.3v20.5c4.7-4.2 9.7-6.6 15-7.4Z" fill="#96d5ff"/>
+  </svg>;
+}
+
+function Brand() {
+  return <h1><Book/><span>校閲<span className="latin">AI</span></span></h1>;
+}
+
+function Engraving() {
+  return <svg className="engraving" viewBox="0 0 960 90" fill="none" preserveAspectRatio="none" aria-hidden="true">
+    {Array.from({length:19},(_,i)=><path key={i} d={'M0 '+(112 + i*3)+' C 235 '+(111-i*5)+' 302 '+(-67+i*7)+' 530 '+(13+i*5)+' S 763 '+(131-i*4)+' 982 '+(12-i*6)} stroke="currentColor" strokeWidth=".85"/>)}
+  </svg>;
+}
+
+function Spinner() {
+  return <span aria-hidden="true" className="loading-ring"/>;
+}
+
+export function Login({enabled=true,onUnlock}) {
+  const [error,setError]=useState('');
+  const [pending,setPending]=useState(false);
+  const field=useRef(null);
+  async function submit(event) {
+    event.preventDefault();
+    if (!enabled || pending || !field.current?.value) return;
+    const body=JSON.stringify({password:field.current.value});
+    field.current.value='';
+    setPending(true);
+    setError('');
+    try {
+      const response=await fetch('/api/session',{method:'POST',credentials:'same-origin',
+        headers:{'Content-Type':'application/json'},cache:'no-store',body});
+      const result=await response.json();
+      if(!response.ok || !result.expires) {
+        setError(result.error || 'ログインできませんでした。');
+        setPending(false);
+        return;
+      }
+      if (onUnlock) onUnlock(result.expires);
+      else window.location.replace('/');
+    } catch {
+      setError('接続を確認して、もう一度お試しください。');
+      setPending(false);
+    }
+  }
+  return <main className="entrance">
+    <section className="access-card">
+      <header className="masthead"><Engraving/><Brand/></header>
+      <div className="access-body">
+        <h2>{onUnlock?'再ログイン':'ログイン'}</h2>
+        {!enabled ? <p role="alert">ログインの設定が完了していません。管理者にお問い合わせください。</p> :
+          <form method="post" action="/api/session" onSubmit={submit}>
+            {onUnlock && <p>ログインの有効期限が切れました。再ログインすると原稿に戻ります。</p>}
+            <label htmlFor="login-pass">パスワード</label>
+            <div className="pass-wrap">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/>
+              </svg>
+              <input id="login-pass" type="password" autoComplete="current-password" ref={field}
+                placeholder="パスワードを入力" maxLength={128} required readOnly={pending}
+                onInput={()=>setError('')}/>
+            </div>
+            {error && <p className="access-error" role="alert">{error}</p>}
+            <button type="submit" className="login-button" disabled={pending} aria-busy={pending}>
+              {pending?<><Spinner/>確認中…</>:<>ログイン<Icon name="arrow" size={18}/></>}
+            </button>
+          </form>}
+      </div>
+    </section>
+  </main>;
+}
+
+function Masthead({preview,busy,disabled,onRun,onLogout,leaving}) {
   return <header className="masthead">
-    <svg className="engraving" viewBox="0 0 960 90" fill="none" preserveAspectRatio="none" aria-hidden="true">
-      {Array.from({length:19},(_,i)=><path key={i} d={'M0 '+(112 + i*3)+' C 235 '+(111-i*5)+' 302 '+(-67+i*7)+' 530 '+(13+i*5)+' S 763 '+(131-i*4)+' 982 '+(12-i*6)} stroke="currentColor" strokeWidth=".85"/>)}
-    </svg>
+    <Engraving/>
     <div className="bar">
-      <h1>
-        <svg viewBox="0 0 44 40" width="42" height="40" fill="none" aria-hidden="true">
-          <path d="M1 9c7.6 0 14.3 2.7 20 7.8V38C15.4 33.7 8.8 31.4 1 31Z" fill="#54b295"/>
-          <path d="M23 16.8C28.7 11.7 35.4 9 43 9v22c-7.8.4-14.4 2.7-20 7Z" fill="#d1f5df"/>
-          <path d="M6 2c5.7.9 10.7 3.4 15 7.3v20.5c-4.7-4.2-9.7-6.6-15-7.4Z" fill="#f5fff9"/>
-          <path d="M38 2c-5.7.9-10.7 3.4-15 7.3v20.5c4.7-4.2 9.7-6.6 15-7.4Z" fill="#80deb0"/>
-        </svg>
-        <span>校閲<span className="latin">AI</span></span>
-      </h1>
+      <Brand/>
       <div className="run-area">
-        {preview && <span className="preview">サンプル原稿</span>}
-        <button className="run" onClick={onRun} disabled={disabled} aria-busy={busy}>
-          <Icon name={busy?'spinner':'pen'} className={busy?'spin':''} size={18}/>
+        {preview ? <span className="preview">サンプル原稿</span> :
+          <button className="logout" aria-label="ログアウト" title="ログアウト" onClick={onLogout} disabled={leaving}>
+            <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M15 7l5 5-5 5M20 12H9"/></svg>
+            <span>ログアウト</span>
+          </button>}
+        <button className="run" onClick={onRun} disabled={disabled||leaving} aria-busy={busy}>
+          {busy?<Spinner/>:<Icon name="pen" size={18}/>}
           {busy?'校閲中…':'校閲する'}
         </button>
       </div>
@@ -209,7 +279,7 @@ function Empty({state, preview, error, tooLong}) {
   if (error) {icon='caution';title='校閲できませんでした';detail=error;}
   if (tooLong) {icon='caution';title='10,000字を超えています';detail='原稿を分けて校閲してください。';}
   return <div className={'empty'+(icon==='caution'?' question':'')} role="status">
-    <div className="empty-icon"><Icon name={icon} className={icon==='spinner'?'spin':''} size={29}/></div>
+    <div className="empty-icon">{icon==='spinner'?<Spinner/>:<Icon name={icon} size={29}/>}</div>
     <h3>{title}</h3>
     {detail && <p>{detail}</p>}
   </div>;
@@ -221,7 +291,10 @@ function initial(sample) {
   return {text:sample.text,items,state:'ready',selected:items[0]?.key??null};
 }
 
-export default function Editor({sample=null}) {
+export default function Editor({sample=null,expires=null}) {
+  const [until,setUntil]=useState(expires);
+  const [locked,setLocked]=useState(false);
+  const [leaving,setLeaving]=useState(false);
   const [draft,setDraft]=useState(()=>initial(sample));
   const {text,items,state,selected}=draft;
   const [error,setError]=useState('');
@@ -236,6 +309,43 @@ export default function Editor({sample=null}) {
   const questions=items.filter(i=>i.needsReview).length;
   const disabled=busy || !text.trim() || tooLong || !!(sample && sample.text!==text);
   useEffect(()=>()=>request.current?.abort(),[]);
+
+  useEffect(()=>{
+    if (sample || !until || locked) return;
+    const limit=()=>{ if (Date.now()>=until) setLocked(true); };
+    const timer=setTimeout(()=>setLocked(true),Math.max(0,until-Date.now()));
+    const restore=e=>{ if(e.persisted) location.reload(); };
+    window.addEventListener('pageshow',restore);
+    document.addEventListener('visibilitychange',limit);
+    const channel=typeof BroadcastChannel!=='undefined' ? new BroadcastChannel('koetsu-access') : null;
+    if(channel)channel.onmessage=()=>window.location.replace('/');
+    return ()=>{
+      clearTimeout(timer);
+      window.removeEventListener('pageshow',restore);
+      document.removeEventListener('visibilitychange',limit);
+      channel?.close();
+    };
+  },[until,sample,locked]);
+
+  async function logout() {
+    if(leaving) return;
+    if(text && !window.confirm('ログアウトすると原稿が消えます。ログアウトしますか？'))return;
+    setLeaving(true);
+    try {
+      const response=await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});
+      if(!response.ok)throw Error();
+      request.current?.abort();
+      if(typeof BroadcastChannel!=='undefined') {
+        const channel=new BroadcastChannel('koetsu-access');
+        channel.postMessage('logout');
+        channel.close();
+      }
+      window.location.replace('/');
+    } catch {
+      setLeaving(false);
+      window.alert('ログアウトできませんでした。接続を確認してもう一度お試しください。');
+    }
+  }
 
   function change(value) {
     if (text===value) return;
@@ -275,7 +385,7 @@ export default function Editor({sample=null}) {
   }
 
   function edit(item) {
-    if (item.needsReview) {
+    if (item.needsReview || item.correction===null) {
       focusItem(item.key);
       setConfirm(item);
     } else apply(item);
@@ -284,25 +394,35 @@ export default function Editor({sample=null}) {
   async function run() {
     if(disabled || request.current) return;
     setJump(null);setError('');
-    if(sample) {
-      setDraft(initial(sample)); side.current.scrollTop=0;editorRef.current.scrollTop=0;
-      return;
-    }
     const controller=new AbortController();
     request.current=controller;
     setDraft({text,items:[],state:'busy',selected:null});
     try {
+      if(sample) {
+        // Only the offline example simulates the wait. The real workflow has no artificial delay.
+        await new Promise(resolve=>setTimeout(resolve,2250));
+        if (controller.signal.aborted || request.current!==controller) return;
+        side.current.scrollTop=0;
+        editorRef.current.scrollTop=0;
+        setDraft(initial(sample));
+        return;
+      }
       const response=await fetch('/api/proofread',{method:'POST', signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify({target_text:text})});
       const result=await response.json();
       if(request.current!==controller)return;
+      if(response.status===401) {
+        setDraft({text,items:[],state:'edited',selected:null});
+        setLocked(true);
+        return;
+      }
       if(!response.ok) {
         setError(result.error || '接続先とワークフローの公開状態を確認してください。');
         setDraft({text,items:[],state:'error',selected:null});
         return;
       }
       const rows=decode(text,result.corrections);
-      editorRef.current.scrollTop=0; side.current.scrollTop=0;
+      if(editorRef.current)editorRef.current.scrollTop=0; if(side.current)side.current.scrollTop=0;
       setDraft({text,items:rows,selected:rows[0]?.key??null,state:rows.length?'ready':'clear'});
     } catch {
       if(controller.signal.aborted || request.current!==controller)return;
@@ -311,8 +431,9 @@ export default function Editor({sample=null}) {
     } finally { if (request.current===controller)request.current=null; }
   }
 
+  if (locked) return <Login onUnlock={next=>{setUntil(next);setLocked(false);}}/>;
   return <div className="app">
-    <Masthead preview={!!sample} busy={busy} disabled={disabled} onRun={run}/>
+    <Masthead preview={!!sample} busy={busy} disabled={disabled} onRun={run} onLogout={logout} leaving={leaving}/>
     <main className="workspace">
       <section className="paper" aria-label="原稿">
         <div className="paper-head">

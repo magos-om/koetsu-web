@@ -35,7 +35,7 @@ export function decode(text, incoming) {
     return {
       key, original, correction, status, kind: types[type], reason,
       start: valid ? offsets[a] : null, end: valid ? offsets[b] : null,
-      needsReview: status === 'needs_review' || correction === null
+      needsReview: status === 'needs_review'
     };
   });
 }

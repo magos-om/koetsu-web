@@ -42,7 +42,7 @@ test('訂正案が null のときは明示した内容と承認の両方が必�
   for (const status of ['confirmed','needs_review']) {
     const text='全国初の施設';
     const items=decode(text,[row(0,'全国初',null,status)]);
-    assert.equal(items[0].needsReview,true);
+    assert.equal(items[0].needsReview,status==='needs_review');
     assert.throws(()=>correct(text,items,0,{manual:'県内初'}));
     for(const manual of [undefined,'','　','全国初']) {
       assert.throws(()=>correct(text,items,0,{approved:true,manual}));

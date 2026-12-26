@@ -84,3 +84,37 @@ test('タイムアウトした接続を切断する',async()=>{
   }),15);
   assert.equal(response.status,504);
 });
+
+test('認証・権限エラーを区別し、原稿、キー、Difyからの自由文は表示しない',async()=>{
+  for (const [status,code,expected] of [
+    [401,'unauthorized',/APIキー.*IP制限/],
+    [403,'app_api_disabled',/APIが無効/],
+    [403,'app_not_found',/アプリが見つかりません/],
+    [403,'app_abnormal_status',/実行できない状態/],
+    [403,'workspace_archived',/アーカイブ/],
+    [403,'forbidden',/アクセス権限/],
+    [403,'private',/アクセス権限/],
+    [401,null,/APIキー/],
+  ]) {
+    const info='private '+env.DIFY_API_KEY+' '+article;
+    const response=await handle(request(),env,async()=>code
+      ? Response.json({code,message:info,status},{status}) : new Response(info,{status}));
+    assert.equal(response.status,502);
+    const {error}=await response.json();
+    assert.ok(error.includes('HTTP '+status));
+    assert.match(error,expected);
+    assert.doesNotMatch(error,/private|test-only|計900人/);
+  }
+});
+
+test('アプリIDや変数名、引用符を誤って貼り付けた場合は送信前に知らせる',async()=>{
+  let calls=0;
+  for (const key of ['DIFY_API_KEY=test-only','"test-only"',"'test-only'",'Bearer test-only','12345678-1234-1234-1234-123456789012']) {
+    const response=await handle(request(),{...env,DIFY_API_KEY:key},async()=>{calls++});
+    assert.equal(response.status,503);
+    const {error}=await response.json();
+    assert.match(error,/書式|アプリID/);
+    assert.ok(!error.includes(key));
+  }
+  assert.equal(calls,0);
+});

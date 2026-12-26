@@ -1,73 +1,85 @@
-# 校閲AI｜Difyカスタムフロントエンド
+# 校閲AI ｜ パスワード対応版
 
-Difyのワークフロー「校閲AI_json」に接続するNext.jsアプリです。原稿は左、訂正案と理由は右に表示します。校閲の判断には添付のワークフローの出力を使います。
+利用者はアプリのパスワードでログインします。Vercelのアカウントは管理者だけで運用できます。権限のないリクエストは、画面を開くときと、原稿をDifyに送る直前の両方で拒否します。Difyのワークフロー、APIキー、校閲ルールはこれまでの設定を使います。
 
-## 画像の「方法1」でVercelに配置する
+## 今のプロジェクトを更新する
 
-このフォルダだけで起動できます。Difyの「カスタムフロントエンド」は設置手順を案内する画面です。作業はGitHubとVercelで行い、配置後はVercelのURLで校閲画面を開きます。
+### 1. パスワードを用意する
 
-1. **Difyで接続するアプリを確認する**  
-   「校閲AI_json」でワークフローの対象バージョンを公開し、「APIアクセス」でこのアプリのAPIキーを発行します。既に公開済みなら、そのアプリを使えます。キーはGitHubに保存しないでください。[DifyのAPIキー管理](https://docs.dify.ai/en/api-reference/guides/get-started)
-2. **GitHubにコードを置く**  
-   ZIPを展開します。画像の「Dify-WebClient」から[公式クライアント](https://github.com/langgenius/webapp-text-generator)をフォークした場合は、リポジトリの直下に今回の `koetsu-ai` フォルダを丸ごと追加します。独立したNext.jsプロジェクトなので、既存ファイルの個別の書き換えは不要です。新規の非公開リポジトリを使う場合も同じ配置にできます。社内用のコードは非公開リポジトリで管理してください。
-3. **Vercelでビルド対象を指定する**  
-   [Vercelのインポート画面](https://vercel.com/new)からリポジトリを選びます。**Root Directory は今回の package.json があるフォルダ**です。下表から設定を選んでください。Framework Preset は **Next.js**、ビルドコマンドと出力先は標準設定です。[Vercelのディレクトリ設定](https://vercel.com/docs/monorepos)
-4. **利用者を制限する**  
-   初回はキーを未設定のまま配置して、画面とアクセス制限を確認できます。このアプリにはログイン機能がありません。公開URLにアクセスできる人はサーバー経由で校閲を実行できます。社内用では、キーを入れる前に Vercel の Settings → Deployment Protection で、本番ドメインを含む保護範囲を設定してください。利用プランによっては All Deployments を選べません。本番URLをログアウト状態で開いて保護を確認してください。[Vercelの公開範囲と保護設定](https://vercel.com/docs/deployment-protection)
-5. **Vercelにキーを設定して再デプロイする**  
-   Settings → Environment Variables で、保護した環境に下表の変数を登録します。値に引用符は不要です。Deployments から Redeploy し、発行されたURLを開いてください。
-6. **接続を確認する**  
-   まず架空の原稿を入力し、「校閲する」を押します。指摘がある場合は、該当箇所にマーカーが付き、右にカードが並びます。Dify側の実行履歴でも該当のワークフローが実行されたことを確認できます。
+パスワード管理アプリで、利用者ごとに異なるランダムな英数字を作成します。1人あたり20〜128文字、推奨は32文字です。氏名やメールアドレスは入力不要です。原稿用のパスワードに、DifyのAPIキーや他のサービスのパスワードを流用しないでください。
 
-### リポジトリの配置とRoot Directory
+全員で1つを共有する場合は1行だけ設定します。登録したパスワードを知る人は誰でもログインできるので、個別に利用を停止する場合は1人に1つずつ配布してください。
 
-| GitHub上のファイル | VercelのRoot Directory |
-| --- | --- |
-| `koetsu-ai/package.json` がある。フォークの場合もこちら | `koetsu-ai` |
-| 新規リポジトリの直下に、このフォルダの中身を置いた | 既定のリポジトリ直下（`./`） |
+### 2. VercelにSecretを追加する
 
-フォークの直下にある公式テンプレートの `package.json` を選ぶと、標準画面が表示されます。今回の `package.json` の `name` は `koetsu-ai` です。
+対象プロジェクトの **Settings → Environment Variables** から次の1件を追加して **Save** を押します。
 
-### 環境変数
+| 項目 | 設定 |
+|---|---|
+| Type | **Secret** |
+| Key | **`KOETSU_PASSWORDS`**（末尾は複数形の S） |
+| Value | 1行目に1人目のパスワード、改行して2行目に2人目のパスワードという形で入力 |
+| Environment | **Production** |
 
-| 変数 | 設定する内容 |
-| --- | --- |
-| `DIFY_API_KEY` | **必須**。対象のワークフローアプリ専用のAPIキー。サーバーでだけ使用します。 |
-| `NEXT_PUBLIC_API_URL` | 省略可。Dify Cloudでは既定値の `https://api.dify.ai/v1` で動作します。 |
-| `DIFY_API_BASE_URL` | 省略可。独自の接続先をサーバー側で設定する場合に `https://自社のホスト名/v1` を指定します。こちらが優先されます。 |
+- **1つの環境変数に全員分を入れます。** 値に名前、引用符、カンマ、変数名を付けないでください。改行は実際の改行を使います。
+- 空行は無視します。1行でも20文字未満または128文字を超える値がある場合や、パスワードが未設定の場合はログインを停止します。
+- 既存の `DIFY_API_KEY` と接続先はそのまま使います。ソースコード、GitHub、チャットにはパスワードを書き込みません。
+- [VercelのSecret](https://vercel.com/docs/environment-variables/sensitive-environment-variables)は保存後に値が表示されません。誰に何を渡したかは管理者のパスワード管理アプリで保管し、本人へ安全な経路で渡します。
+- この時点で旧版を再デプロイする必要はありません。先に保護範囲を緩めないでください。
 
-画像にある `NEXT_PUBLIC_APP_KEY` と `NEXT_PUBLIC_APP_ID` はこのプロジェクトでは使いません。対象アプリはAPIキーで決まり、サーバーがワークフローを呼び出します。キーの名前に `NEXT_PUBLIC_` を付けないでください。[Next.jsの環境変数](https://nextjs.org/docs/pages/guides/environment-variables)
+### 3. GitHubでまとめて更新する
 
-## 校閲と修正
+1. 更新用ZIPを展開します。直下に `app` と `lib` がある `koetsu-ai` フォルダを使います。Finderで名前が `koetsu-ai 2` などになった場合は、別の空の場所で解凍し直してください。
+2. 自分のリポジトリの **Code** タブを開きます。いちばん上の階層から **Add file → Upload files** に進み、解凍した **koetsu-ai フォルダごと** ドラッグします。
+3. 一覧に `koetsu-ai/app/api/session/route.js`、`koetsu-ai/lib/access.mjs`、`koetsu-ai/app/api/proofread/route.js`、`koetsu-ai/app/Editor.jsx` があることを確認します。`koetsu-ai/koetsu-ai/` という二重の階層になっていたら戻ってやり直してください。
+4. **Commit changes** で自分のリポジトリの `main` に反映します。GitHub連携が有効ならVercelのビルドが始まります。Vercelの **Root Directory** は `koetsu-ai` です。
+5. **Deployments** で今のコミットが **Production / Ready** になるのを待ちます。古いデプロイの Redeploy を押すと古いコードでビルドされます。パスワードが未設定の状態でビルドした場合は、設定後に今回のコミットを再デプロイしてください。
 
-- 「校閲する」を押した時だけ、最大10,000字の原稿をサーバーからDifyへ送信します。Difyと接続先モデルのデータ取扱設定は利用前に確認してください。
-- 本文のマーカーを選ぶと対応するカードが表示され、カードを選ぶと原稿内の該当箇所に移動します。画面幅が600px未満のときは原稿の下に指摘を表示します。
-- 緑の通常指摘は「修正」で反映します。黄色の「要確認」はポップアップで原文・訂正案・理由を確認し、「修正を反映」を押した時だけ反映します。「キャンセル」、閉じるボタン、Escキーで原稿を変更せずに戻れます。
-- APIが訂正案を返さなかった場合は、ポップアップで確認した表現を入力します。APIが削除を指定した場合は「削除」と表示します。
-- 修正後は残った指摘の位置を更新します。原文と位置が一致しない指摘や、修正箇所と重なった指摘は、誤置換を防ぐため理由だけ確認できます。
-- 原稿欄を直接編集すると以前の結果が消えます。変更後にもう一度「校閲する」を押してください。原稿はページ内でのみ保持するため、画面を閉じたり再読み込みしたりする前に、必要な文章をコピーしてください。
+### 4. 本番の保護と配布を確認する
 
-## 手元で接続する場合
+1. まず管理者として新しい画面を開き、青い校閲AIのパスワード欄を確認します。ログイン後、架空の原稿で校閲をテストします。
+2. **Settings → Deployment Protection** の **Vercel Authentication** が **All Deployments** の場合、本番でもVercelへのログインが先に表示されます。管理方針が許す場合は、新版の認証を確認した後で **Standard Protection** を選びます。これで本番ドメインはアプリのパスワードで利用でき、旧デプロイ固有のURLやプレビューにはVercelの認証が残ります。[Vercelの保護範囲](https://vercel.com/docs/deployment-protection)
+3. **旧版にも注意してください。** 古い公開URLが残っていると、パスワード機能がない旧版から校閲を実行できる場合があります。旧版への共有リンク、保護の例外、古い本番エイリアスを確認し、ログアウトしたプライベートウインドウで旧版を直接利用できないことを確かめます。
+4. 利用者に渡すのは **Production の Domains に表示された本番ドメイン** です。管理画面、個別のビルドURL、アクセス制限を迂回する共有リンクは配布しません。
+5. プライベートウインドウで本番ドメインを開き、①アプリのパスワードが求められる、②誤入力は拒否される、③正しいパスワードで原稿欄が開く、④ログアウト後は再ログインが必要、の4点を確認します。
 
-Node.js 24 と npm で動作確認しています。`koetsu-ai` で以下を実行し、作成した `.env.local` に `DIFY_API_KEY` の値を設定してください。
+Vercelの有料機能 Password Protection の追加契約は不要です。すでに同機能や組織のアクセス制御が有効な場合は、管理者と保護範囲を確認してください。Dify側のIPポリシーは今回の変更で操作しません。
 
-```sh
-cp .env.example .env.local
-npm ci
-npm run dev
-```
+## 利用者を追加・停止する
 
-[ローカルの校閲画面](http://127.0.0.1:3000)を開きます。環境変数を変更したら起動し直してください。テストと本番ビルドは `npm test` と `npm run build` で実行できます。テストではDifyへ送信しません。
+`KOETSU_PASSWORDS` の値を、現在許可するパスワードだけの一覧に更新し、最新のパスワード対応版を再デプロイします。新しい本番環境では削除したパスワードと、そのパスワードで発行したCookieが無効になります。過去のデプロイには以前の環境変数が残るため、旧版の保護も確認してください。[環境変数と再デプロイ](https://vercel.com/docs/environment-variables/managing-environment-variables)
 
-## ワークフローとの接続仕様
+- ログインの有効期限は認証から12時間です。操作を続けても期限は延長されません。Cookieは本番で Secure、HttpOnly、SameSite=Lax を指定します。ログアウトはブラウザからCookieを削除します。紛失・漏えい時は該当パスワードを変更し、最新のコードで再デプロイします。
+- この方式が確認するのはパスワードの所持です。メールアドレスの本人確認、利用者別の履歴、個別の利用権限はありません。共用端末では作業後に必ずログアウトしてください。
+- 同じサーバーでの短時間の連続試行を制限しています。複数のサーバーにまたがる試行も制限する場合は、Vercel の **Firewall → Configure → New Rule** で `POST /api/session` に IP ごとの Rate Limit を設定できます。同じ社内ネットワークから多数の人がログインする場合は上限に余裕を持たせます。[WAFの設定と料金](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting)
 
-ブラウザから同一サイトの `/api/proofread` に送ります。サーバーは [Difyのワークフロー実行API](https://docs.dify.ai/en/api-reference/workflow-runs/run-workflow) に `inputs.target_text` を渡し、[ストリーミング応答](https://docs.dify.ai/en/api-reference/guides/streaming)の `workflow_finished.data.outputs.text.corrections` を読みます。終了ノードの出力名は `text`、型はオブジェクトです。
+## 画面と校閲
 
-| JSONの項目 | 扱い |
-| --- | --- |
-| `status` | `confirmed` は通常、`needs_review` は要確認 |
-| `original`、`correction` | 原文と訂正案。`""` は削除、`null` は案なし |
-| `start_index`、`end_index` | 0始まり、終了位置を含まない文字位置。Pythonの文字位置をブラウザ用に変換してから原文と照合 |
-| `type`、`reason` | 指摘の種類と理由。右のカードに表示 |
+- 見出し、ボタン、アイコンは濃い青と白を基調にしています。
+- 通常の指摘は赤いマーカー、要確認は黄色いマーカーです。右欄に訂正案と理由を表示します。マーカーと右欄の選択は連動します。
+- 通常の「修正」は即時反映します。要確認は「修正を反映」で確定します。訂正案がない場合は内容を入力してから確定します。
+- 校閲中はボタンと右欄にリングを表示します。端末が動きを減らす設定のときは段階的に動きます。
+- 本文を直接編集すると旧結果が消えます。原稿と結果は画面内で保持するため、閉じる前やログアウト前に必要な文章をコピーしてください。
+- 「校閲する」を押すと原稿はアプリのサーバーを経由してDifyに送信されます。原稿の扱いはDifyとモデル提供元の設定にも従います。オフラインの「お試し版」はサンプル専用で、パスワード認証や外部通信は行いません。
 
-サーバーの接続処理は `lib/dify.mjs`、判定と置換処理は `lib/review.mjs`、画面は `app/Editor.jsx` と `app/globals.css` にあります。添付のDifyワークフロー自体を変更する必要はありません。
+## 困ったとき
+
+| 表示・状況 | 対処 |
+|---|---|
+| ログインの設定が完了していません | `KOETSU_PASSWORDS` の末尾の S、1行の文字数、Production、設定後の再デプロイを確認 |
+| Vercelのログインが求められる | 本番ドメインを開いているか、Deployment Protection の範囲を確認 |
+| ログイン画面が表示されない | ログイン済みCookieがないプライベートウインドウで、最新コミットの本番URLを開く |
+| 校閲時のDify接続先 HTTP 401 | Difyのアプリ用APIキー、接続先URL、Vercelからの接続に適用するIPポリシーを確認 |
+| 校閲時のDify接続先 HTTP 403 | DifyのバックエンドサービスAPIの状態、権限、利用プランを確認 |
+| 「校閲結果を読み取れません」 | 公開したワークフローの終了ノードで `text.corrections` が返るかを確認 |
+| ビルドで tailwindcss エラー | `koetsu-ai/postcss.config.mjs` が存在するか確認 |
+
+## 新規設置と開発
+
+既存のGitHubフォークに追加する場合は上記手順に従います。新規の場合も `koetsu-ai` フォルダごとリポジトリ直下に配置し、Vercelで Next.js と Root Directory `koetsu-ai` を選びます。アプリ本体は独立して動作します。
+
+Difyの「校閲AI_json」を公開し、該当アプリのAPIキーを `DIFY_API_KEY` としてサーバーに設定します。接続先は既定で `https://api.dify.ai/v1` です。独自の接続先を使う場合は `DIFY_API_BASE_URL` を設定します。キーとパスワードには `NEXT_PUBLIC_` を付けないでください。[Difyのアプリ用APIキー](https://docs.dify.ai/ja/api-reference/guides/get-started)
+
+Node.js 24で確認しています。ローカルでは `.env.example` を `.env.local` にコピーし、開発用の値を設定してから `npm ci`、`npm run dev` を実行します。複数の値はダブルクォートで囲んだ1つの複数行文字列で設定できます。テストは `npm test`、本番ビルドは `npm run build` です。`.env.local` はGitHubにアップロードしないでください。
+
+サーバーは `POST /api/session` でログインし、`DELETE /api/session` でログアウトします。`POST /api/proofread` は認証後に最大10,000字を `inputs.target_text` としてワークフローに渡します。応答は `workflow_finished.data.outputs.text.corrections` です。`confirmed` は通常、`needs_review` は要確認、`correction` の空文字は削除、null は訂正案なしです。

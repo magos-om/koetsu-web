@@ -1,7 +1,7 @@
 'use client';
 
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {LIMIT, lengthOf, decode, correct, located} from '../lib/review.mjs';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {LIMIT, lengthOf, decode, correct, markRuns, dismissFinding} from '../lib/review.mjs';
 import {emptyHistory, remember, step} from '../lib/history.mjs';
 
 function Icon({name, size=20, className=''}) {
@@ -183,85 +183,88 @@ function ReviewDialog({item, onDismiss, onApprove}) {
   </dialog>;
 }
 
-// Measure only the original text in a non-interactive layer. Marks are empty
-// rectangles. Suggestions are never injected into the editable document.
-function MarkedText({text, items, selected, onChange, onCompositionStart, onCompositionEnd, onFocusItem, editorRef, jump}) {
-  const meter = useRef(null);
-  const plane = useRef(null);
-  const [rects,setRects]=useState([]);
-  function sync() {
-    const el=editorRef.current;
-    if (plane.current && el) plane.current.style.transform='translate('+(-el.scrollLeft)+'px,'+(-el.scrollTop)+'px)';
-  }
+// The visible text and its marks are laid out inline, inside one native
+// scroll container. Only the original is rendered. The textarea handles
+// selection, copy, editing and IME. No scroll events or pixel mirrors.
+function MarkedText({text, items, selected, onChange, onCompositionStart, onCompositionEnd, onFocusItem, editorRef, fieldRef, jump}) {
+  const reading=useRef(null);
+  const afterInput=useRef(null);
+  const runs=useMemo(()=>markRuns(text,items,selected),[text,items,selected]);
+  const annotated=runs.some(run=>run.item);
+
+  // The sheet can grow after the browser has scrolled the old input into
+  // view. Reveal only the caret of an actual edit, never a history restore.
   useLayoutEffect(()=>{
-    const el=editorRef.current, shadow=meter.current;
-    let disposed=false;
-    function measure(){
-      if (disposed) return;
-      sync();
-      if(!text || !items.length || !shadow.firstChild || !el.clientWidth) { setRects([]);return; }
-      shadow.style.width=el.clientWidth+'px';
-      const base=shadow.getBoundingClientRect();
-      const range=document.createRange();
-      const font=parseFloat(getComputedStyle(el).fontSize);
-      const positions=[];
-      for(const item of items) {
-        if (!located(text,item)) continue;
-        range.setStart(shadow.firstChild,item.start);
-        range.setEnd(shadow.firstChild,item.end);
-        for(const r of range.getClientRects()) {
-          if (r.width<=0 || r.height<=0) continue;
-          positions.push({key:item.key, question:item.needsReview, left:r.left-base.left-1.75,
-            top:r.top-base.top + r.height/2 - font*.43, width:r.width+3.5, height:font*1.08});
-        }
-      }
-      setRects(positions);
+    const offset=afterInput.current;
+    afterInput.current=null;
+    const field=fieldRef.current;
+    if (offset==null || annotated || field.scrollHeight<=field.clientHeight) return;
+    if (offset>=text.length) {
+      field.scrollTop=field.scrollHeight;
+      return;
     }
-    measure();
-    const observer=new ResizeObserver(measure);
-    observer.observe(el);
-    document.fonts?.ready.then(measure);
-    return ()=>{disposed=true;observer.disconnect();};
-  },[text,items,editorRef]);
+    const node=reading.current.firstChild;
+    if (!node || node.nodeType!==Node.TEXT_NODE || offset>node.length) return;
+    const range=document.createRange();
+    range.setStart(node,offset);
+    range.collapse(true);
+    const caret=range.getBoundingClientRect();
+    const box=field.getBoundingClientRect();
+    if (!caret.height) return;
+    if (caret.bottom>box.bottom-8) field.scrollTop+=caret.bottom-box.bottom+8;
+    else if (caret.top<box.top+8) field.scrollTop+=caret.top-box.top-8;
+  },[text,annotated,fieldRef]);
 
   useLayoutEffect(()=>{
     if (!jump || jump.key!==selected) return;
-    const el=editorRef.current;
-    const rect=rects.find(r=>r.key===jump.key);
+    const field=fieldRef.current;
+    const node=reading.current.querySelector('[data-id="'+jump.key+'"]');
+    const rect=node?.getClientRects()[0];
     if (!rect) return;
-    if (rect.top-el.scrollTop<10 || rect.top+rect.height-el.scrollTop>el.clientHeight-10) {
-      el.scrollTop=Math.max(0,rect.top-el.clientHeight*.35);
-      sync();
+    const box=field.getBoundingClientRect();
+    if (rect.top<box.top+10 || rect.bottom>box.bottom-10) {
+      field.scrollTop+=rect.top-box.top-field.clientHeight*.35;
     }
-  },[jump,selected,rects,editorRef]);
+  },[jump,selected,fieldRef]);
 
   function hit(event) {
     const el=editorRef.current;
-    if (el.selectionStart!==el.selectionEnd) return;
-    const box=el.getBoundingClientRect();
-    const x=event.clientX-box.left+el.scrollLeft;
-    const y=event.clientY-box.top+el.scrollTop;
-    const rect=rects.find(r=>x>=r.left && x<=r.left+r.width && y>=r.top-3 && y<=r.top+r.height+3);
-    if (rect) onFocusItem(rect.key);
+    if (!annotated || el.selectionStart!==el.selectionEnd) return;
+    for(const node of reading.current.querySelectorAll('[data-id]')) {
+      for(const rect of node.getClientRects()) {
+        if (event.clientX>=rect.left && event.clientX<=rect.right &&
+            event.clientY>=rect.top-3 && event.clientY<=rect.bottom+3) {
+          onFocusItem(Number(node.dataset.id));
+          return;
+        }
+      }
+    }
   }
-  return <div className="field">
-    <div className="overlays" aria-hidden="true">
-      <div ref={meter} className="typeset measure">{text}</div>
-      <div ref={plane} className="marks">
-        {rects.map((r,i)=><span key={r.key+'-'+i} data-id={r.key}
-          className={'mark'+(r.question?' question':'')+(r.key===selected?' current':'')}
-          style={{left:r.left,top:r.top,width:r.width,height:r.height}}/>)}
+
+  return <div className="field" ref={fieldRef}>
+    <div className={'sheet'+(annotated?' annotated':'')}>
+      <div ref={reading} className="typeset reading" aria-hidden="true">
+        {runs.map(({start,end,item})=>{
+          const portion=text.slice(start,end);
+          if (!item) return portion;
+          return <mark key={start} data-id={item.key}
+            className={'mark'+(item.needsReview?' question':'')+(item.key===selected?' current':'')}>{portion}</mark>;
+        })}
+        {(!text || text.endsWith('\n')) && <br/>}
       </div>
+      <textarea id="manuscript" className="typeset" ref={editorRef} aria-describedby="counter" rows={1}
+        aria-invalid={lengthOf(text)>LIMIT} spellCheck={false} autoCorrect="off" autoComplete="off" autoCapitalize="off"
+        placeholder="校閲する文章を入力、または貼り付けてください。" value={text}
+        onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd}
+        onClick={hit} onChange={e=>{
+          afterInput.current=e.currentTarget.selectionEnd;
+          onChange(e.currentTarget.value);
+        }}/>
     </div>
-    <textarea id="manuscript" className="typeset" ref={editorRef} aria-describedby="counter"
-      aria-invalid={lengthOf(text)>LIMIT} spellCheck={false} autoCorrect="off" autoComplete="off" autoCapitalize="off"
-      placeholder="校閲する文章を入力、または貼り付けてください。" value={text}
-      onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd}
-      onScroll={sync} onClick={hit} onChange={e=>onChange(e.target.value)}/>
   </div>;
 }
 
-function Finding({item, number, selected, onSelect, onEdit}) {
+function Finding({item, number, selected, onSelect, onEdit, onDismiss}) {
   const clickable=item.start!=null;
   const canEdit=clickable && item.correction!==item.original;
   const id='finding-'+item.key;
@@ -276,9 +279,12 @@ function Finding({item, number, selected, onSelect, onEdit}) {
     </div>
     <div className="suggestion">
       <Difference item={item}/>
-      {canEdit && <button className="edit" onClick={e=>{e.stopPropagation();onEdit(item);}}>
-        <Icon name="tick" size={16}/>修正
-      </button>}
+      <div className="finding-actions">
+        <button type="button" className="dismiss" onClick={e=>{e.stopPropagation();onDismiss(item);}}>修正不要</button>
+        {canEdit && <button type="button" className="edit" onClick={e=>{e.stopPropagation();onEdit(item);}}>
+          <Icon name="tick" size={16}/>修正
+        </button>}
+      </div>
     </div>
     <p className="reason">{item.reason}</p>
     {!clickable && <p className="no-location">{item.overlap?'修正済みの範囲と重なっています。再度校閲してください。':'原稿内の位置を特定できません。原文を確認してください。'}</p>}
@@ -293,7 +299,7 @@ function Empty({state, preview, error, tooLong}) {
     title='原稿が編集されました';
     detail=preview?'この画面は表示例です。別の原稿はDify接続版で校閲できます。':'「校閲する」を押して、変更後の原稿を確認してください。';
   }
-  if (state==='done') {icon='check';title='すべての修正を反映しました';detail='';}
+  if (state==='done') {icon='check';title='すべての指摘を確認しました';detail='';}
   if (state==='clear') {icon='check';title='指摘はありませんでした';detail='';}
   if (error) {icon='caution';title='校閲できませんでした';detail=error;}
   if (tooLong) {icon='caution';title='10,000字を超えています';detail='原稿を分けて校閲してください。';}
@@ -324,6 +330,7 @@ export default function Editor({sample=null,expires=null}) {
   const [confirm,setConfirm]=useState(null);
   const [jump,setJump]=useState(null);
   const editorRef=useRef(null);
+  const fieldRef=useRef(null);
   const side=useRef(null);
   const request=useRef(null);
   const size=lengthOf(text);
@@ -340,7 +347,7 @@ export default function Editor({sample=null,expires=null}) {
     return {
       draft:stable,
       start:el.selectionStart, end:el.selectionEnd, direction:el.selectionDirection,
-      top:el.scrollTop, sideTop:side.current.scrollTop
+      top:fieldRef.current.scrollTop, sideTop:side.current.scrollTop
     };
   }
 
@@ -370,7 +377,7 @@ export default function Editor({sample=null,expires=null}) {
     restoring.current=null;
     const el=editorRef.current;
     el.setSelectionRange(target.start,target.end,target.direction);
-    el.scrollTop=target.top;
+    fieldRef.current.scrollTop=target.top;
     side.current.scrollTop=target.sideTop;
   },[draft]);
 
@@ -493,6 +500,11 @@ export default function Editor({sample=null,expires=null}) {
     }
   }
 
+  function dismiss(item) {
+    if(!items.includes(item)) return;
+    commit(dismissFinding(draft,item.key),snapshot());
+  }
+
   function edit(item) {
     if (item.needsReview || item.correction===null) {
       focusItem(item.key);
@@ -511,8 +523,8 @@ export default function Editor({sample=null,expires=null}) {
         // Only the offline example simulates the wait. The real workflow has no artificial delay.
         await new Promise(resolve=>setTimeout(resolve,2250));
         if (controller.signal.aborted || request.current!==controller) return;
-        side.current.scrollTop=0;
-        editorRef.current.scrollTop=0;
+        if(side.current)side.current.scrollTop=0;
+        if(fieldRef.current)fieldRef.current.scrollTop=0;
         setDraft(initial(sample));
         return;
       }
@@ -531,7 +543,7 @@ export default function Editor({sample=null,expires=null}) {
         return;
       }
       const rows=decode(text,result.corrections);
-      if(editorRef.current)editorRef.current.scrollTop=0; if(side.current)side.current.scrollTop=0;
+      if(fieldRef.current)fieldRef.current.scrollTop=0; if(side.current)side.current.scrollTop=0;
       setDraft({text,items:rows,selected:rows[0]?.key??null,state:rows.length?'ready':'clear'});
     } catch {
       if(controller.signal.aborted || request.current!==controller)return;
@@ -550,7 +562,7 @@ export default function Editor({sample=null,expires=null}) {
           <HistoryButtons history={history} disabled={busy || leaving} onStep={move}/>
           <span id="counter" className={tooLong?'over':''}><b>{size.toLocaleString('ja-JP')}</b> / 10,000字</span>
         </div>
-        <MarkedText text={text} items={items} selected={selected} editorRef={editorRef} jump={jump}
+        <MarkedText text={text} items={items} selected={selected} editorRef={editorRef} fieldRef={fieldRef} jump={jump}
           onCompositionStart={()=>{beforeInput.current=null;composition.current=snapshot();}}
           onCompositionEnd={e=>change(e.currentTarget.value,true)}
           onChange={change} onFocusItem={key=>focusItem(key,true)}/>
@@ -568,7 +580,7 @@ export default function Editor({sample=null,expires=null}) {
         <div className="list" ref={side}>
           {items.length>0 && error && <p className="inline-error" role="alert">{error}</p>}
           {items.length>0 ? items.map((item,i)=><Finding key={item.key} item={item} number={String(i+1).padStart(2,'0')}
-            selected={item.key===selected} onSelect={focusItem} onEdit={edit}/>) :
+            selected={item.key===selected} onSelect={focusItem} onEdit={edit} onDismiss={dismiss}/>) :
             <Empty state={state} preview={!!sample} error={error} tooLong={tooLong}/>}
         </div>
       </aside>

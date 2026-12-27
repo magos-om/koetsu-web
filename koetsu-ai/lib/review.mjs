@@ -45,6 +45,38 @@ export function located(text, item) {
     text.slice(item.start,item.end) === item.original;
 }
 
+// Partition the original string at finding boundaries. A selected finding
+// takes precedence in an overlap. Every character is rendered exactly once.
+export function markRuns(text, items, selected) {
+  const edges=[];
+  for (const item of items) {
+    if (!located(text,item)) continue;
+    edges.push({at:item.start,item,open:true},{at:item.end,item,open:false});
+  }
+  edges.sort((a,b)=>a.at-b.at);
+  const active=new Map(), runs=[];
+  let offset=0;
+  for (const {at,item,open} of edges) {
+    if (at>offset) {
+      runs.push({start:offset,end:at,item:active.get(selected) ?? active.values().next().value});
+      offset=at;
+    }
+    if (open) active.set(item.key,item);
+    else active.delete(item.key);
+  }
+  if (offset<text.length) runs.push({start:offset,end:text.length});
+  return runs;
+}
+
+// Resolve just this occurrence, including findings that have no known offset.
+export function dismissFinding(draft, key) {
+  const items=draft.items.filter(t=>t.key!==key);
+  if (items.length===draft.items.length) return draft;
+  const next=items.find(t=>t.key===draft.selected) ??
+    items.find(t=>t.key>key && t.start!==null) ?? items.find(t=>t.start!==null);
+  return {...draft,items,selected:next?.key??null,state:items.length?'ready':'done'};
+}
+
 // Validate again at commit time. An empty string from Dify means "delete";
 // null means that Dify did not supply a replacement at all.
 export function correct(text, items, key, {approved = false, manual} = {}) {

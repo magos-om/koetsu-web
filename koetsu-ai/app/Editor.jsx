@@ -1,11 +1,14 @@
 'use client';
 
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {LIMIT, lengthOf, decode, correct, markRuns, dismissFinding} from '../lib/review.mjs';
+import {LIMIT, lengthOf, markRuns} from '../lib/review.mjs';
+import {newDraft,reviewed,filtered,neighbor,accept,skip,editText,revert,reversible,sessionNotice} from '../lib/workspace.mjs';
 import {emptyHistory, remember, step} from '../lib/history.mjs';
 
 function Icon({name, size=20, className=''}) {
   const paths = {
+    up: <path d="M12 20V4m-7 7 7-7 7 7"/>,
+    clock: <path d="M3 12a9 9 0 1 0 2-5.65L3 8m0-5v5h5m4-1v5l3.5 2.5"/>,
     pen: <><path d="m4 15 12-12a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3L9 20l-6 1zM14 5l5 5M4 15l5 5"/><path d="M14 21h7"/></>,
     paper: <><path d="M14 2.5H5.7a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12.6a2 2 0 0 0 2-2v-11zM14 2.5v6h6.3M8 12.5h8M8 16.5h5.8M8 8.5h1.5"/></>,
     notes: <><path d="M4.5 3.5h15a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10L4 21v-3.5a2 2 0 0 1-1.5-2v-10a2 2 0 0 1 2-2Z"/><path d="M7 8.5h10M7 12.5h6"/></>,
@@ -100,12 +103,13 @@ export function Login({enabled=true,onUnlock}) {
   </main>;
 }
 
-function Masthead({preview,busy,disabled,onRun,onLogout,leaving}) {
+function Masthead({preview,busy,disabled,onRun,onLogout,leaving,scale,onScale}) {
   return <header className="masthead">
     <Engraving/>
     <div className="bar">
       <Brand/>
       <div className="run-area">
+        <FontScale value={scale} onChange={onScale}/>
         {preview ? <span className="preview">サンプル原稿</span> :
           <button className="logout" aria-label="ログアウト" title="ログアウト" onClick={onLogout} disabled={leaving}>
             <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M15 7l5 5-5 5M20 12H9"/></svg>
@@ -118,6 +122,160 @@ function Masthead({preview,busy,disabled,onRun,onLogout,leaving}) {
       </div>
     </div>
   </header>;
+}
+
+function FontScale({value,onChange}) {
+  return <div className="font-scale" role="group" aria-label="原稿の文字サイズ">
+    <span>文字サイズ</span>
+    <div>
+      {['小','中','大'].map((label,i)=><button key={label} type="button"
+        aria-label={'文字サイズ '+label} title={'原稿の文字サイズを「'+label+'」に変更'}
+        aria-pressed={value===i} onClick={()=>onChange(i)}>{label}</button>)}
+    </div>
+  </div>;
+}
+
+// Preserve a visible highlight across changes to line wrapping. If the
+// user has scrolled elsewhere, keep their place instead of jumping back.
+function readingPosition(field) {
+  const mark=field.querySelector('mark.current');
+  const rect=mark?.getClientRects()[0];
+  const box=field.getBoundingClientRect();
+  const visible=rect && rect.top>=box.top && rect.bottom<=box.bottom;
+  const ratio=field.scrollTop/Math.max(1,field.scrollHeight-field.clientHeight);
+  return ()=>{
+    if (!field.isConnected) return;
+    const after=visible && mark.getClientRects()[0];
+    if (after) {
+      if (after.top<box.top || after.bottom>box.bottom || ratio>0)
+        field.scrollTop+=after.top-rect.top;
+    } else field.scrollTop=ratio*(field.scrollHeight-field.clientHeight);
+  };
+}
+
+function Splitter({fieldRef}) {
+  const drag=useRef(null);
+  const handle=useRef(null);
+  const [percent,setPercent]=useState(34);
+  function bounds(node) {
+    const paper=node.previousElementSibling.getBoundingClientRect();
+    const sidebar=node.nextElementSibling.getBoundingClientRect();
+    const room=paper.width+sidebar.width;
+    const style=getComputedStyle(node.parentElement);
+    const min=parseFloat(style.getPropertyValue('--min-side'));
+    const max=room-parseFloat(style.getPropertyValue('--min-paper'));
+    return {room,min,max,width:sidebar.width};
+  }
+  useEffect(()=>{
+    const node=handle.current;
+    const observer=new ResizeObserver(()=>{
+      if (!node.clientWidth) return;
+      const {room,width}=bounds(node);
+      setPercent(Math.round(100*width/room));
+    });
+    observer.observe(node.nextElementSibling);
+    observer.observe(node.parentElement);
+    return ()=>observer.disconnect();
+  },[]);
+  function resize(node,width,restore=readingPosition(fieldRef.current)) {
+    const {min,max}=bounds(node);
+    node.parentElement.style.setProperty('--side-size',Math.round(Math.max(min,Math.min(width,max)))+'px');
+    restore();
+  }
+  return <div className="splitter" ref={handle} role="separator" aria-orientation="vertical"
+    aria-label="指摘欄の幅" aria-controls="findings" aria-valuenow={percent} aria-valuetext={percent+'%'}
+    title="ドラッグで指摘欄の幅を調整" tabIndex={0}
+    onPointerDown={e=>{
+      if (!e.isPrimary || e.button!==0) return;
+      e.preventDefault();
+      const node=e.currentTarget;
+      const {width}=bounds(node);
+      drag.current={id:e.pointerId,x:e.clientX,width,restore:readingPosition(fieldRef.current)};
+      node.setPointerCapture(e.pointerId);
+      node.classList.add('dragging');
+    }}
+    onPointerMove={e=>{
+      const start=drag.current;
+      if (start?.id===e.pointerId) resize(e.currentTarget,start.width+start.x-e.clientX,start.restore);
+    }}
+    onLostPointerCapture={e=>{
+      if (drag.current?.id!==e.pointerId) return;
+      drag.current=null;
+      e.currentTarget.classList.remove('dragging');
+    }}
+    onKeyDown={e=>{
+      if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+      e.preventDefault();
+      const {width}=bounds(e.currentTarget);
+      resize(e.currentTarget,width+(e.key==='ArrowLeft'?16:-16));
+    }}>
+    <span/>
+  </div>;
+}
+
+function ReviewTools({draft,filter,onFilter,visible,active,onNavigate,showChanges,onPanel}) {
+  const {items,changes,total}=draft;
+  const checked=total-items.length;
+  const questions=items.filter(item=>item.needsReview).length;
+  const filters=[['all','すべて',items.length],['regular','修正候補',items.length-questions],['review','要確認',questions]];
+  const index=visible.findIndex(item=>item.key===active);
+  return <div className="review-tools">
+    <div className="side-head">
+      <h2 id="side-heading"><button type="button" aria-pressed={!showChanges} onClick={()=>onPanel(false)}>
+        <Icon name="notes" size={20}/>指摘内容
+      </button></h2>
+      <button className="ledger-toggle" type="button" aria-pressed={showChanges}
+        onClick={()=>onPanel(!showChanges)}>
+        <Icon name="clock" size={16}/>修正履歴 <b>{changes.length}</b>
+      </button>
+    </div>
+    {!showChanges && total>0 && <>
+      <div className="progress-row">
+        <span aria-live="polite"><b>{checked}</b> / {total} 件確認済み</span>
+        <progress value={checked} max={total} aria-label="校閲の進捗"/>
+      </div>
+      <div className="review-bar">
+        <div className="filters" role="group" aria-label="指摘の絞り込み">
+          {filters.map(([id,label,count])=><button type="button" key={id} className={id}
+            aria-pressed={filter===id} onClick={()=>onFilter(id)}>{label}<b>{count}</b></button>)}
+        </div>
+        <div className="navigate" role="group" aria-label="指摘間の移動">
+          {[-1,1].map(dir=>{
+            const label=dir<0?'前の指摘':'次の指摘';
+            return <button type="button" key={dir} aria-label={label}
+              title={label+(index>=0?'（現在 '+(index+1)+' / '+visible.length+'）':'')}
+              disabled={!visible.length} onClick={()=>onNavigate(dir)}>
+              <Icon name="up" size={16}/>
+            </button>;
+          })}
+        </div>
+      </div>
+    </>}
+    {!showChanges && draft.edited && items.length>0 && <p className="edited-note">
+      {draft.removed>0 && '編集箇所の指摘を'+draft.removed+'件除外しました。'}変更箇所は再校閲してください。
+    </p>}
+  </div>;
+}
+
+function ChangeList({draft,onRevert}) {
+  if (!draft.changes.length) return <div className="empty">
+    <div className="empty-icon"><Icon name="clock" size={27}/></div>
+    <h3>修正履歴はありません</h3>
+    <p>「修正」で反映した内容をここで確認できます。</p>
+  </div>;
+  return draft.changes.map((entry,index)=>{
+    const safe=reversible(draft.text,entry);
+    return <article className="finding ledger-item" key={draft.changes.length-index}>
+      <div className="finding-head">
+        <span className="change-kind">{entry.item.kind}{entry.previous?' ・ 前回以前':''}</span>
+        <button className="dismiss" type="button" disabled={!safe} onClick={()=>onRevert(entry)}>
+          <Icon name="undo" size={15}/>取り消す
+        </button>
+      </div>
+      <Difference item={{...entry.item,correction:entry.replacement}}/>
+      {!safe && <p className="no-location">この箇所は再編集されたため、個別に取り消せません。</p>}
+    </article>;
+  });
 }
 
 function Difference({item}) {
@@ -278,15 +436,17 @@ function MarkedText({text, items, selected, onChange, onCompositionStart, onComp
     const offset=afterInput.current;
     afterInput.current=null;
     const field=fieldRef.current;
-    if (offset==null || annotated || field.scrollHeight<=field.clientHeight) return;
+    if (offset==null || field.scrollHeight<=field.clientHeight) return;
     if (offset>=text.length) {
       field.scrollTop=field.scrollHeight;
       return;
     }
-    const node=reading.current.firstChild;
-    if (!node || node.nodeType!==Node.TEXT_NODE || offset>node.length) return;
+    const walker=document.createTreeWalker(reading.current,NodeFilter.SHOW_TEXT);
+    let node=walker.nextNode(), local=offset;
+    while (node && local>node.length) { local-=node.length; node=walker.nextNode(); }
+    if (!node) return;
     const range=document.createRange();
-    range.setStart(node,offset);
+    range.setStart(node,local);
     range.collapse(true);
     const caret=range.getBoundingClientRect();
     const box=field.getBoundingClientRect();
@@ -296,7 +456,7 @@ function MarkedText({text, items, selected, onChange, onCompositionStart, onComp
   },[text,annotated,fieldRef]);
 
   useLayoutEffect(()=>{
-    if (!jump || jump.key!==selected) return;
+    if (!jump || jump.fromText || jump.key!==selected) return;
     const field=fieldRef.current;
     const node=reading.current.querySelector('[data-id="'+jump.key+'"]');
     const rect=node?.getClientRects()[0];
@@ -391,9 +551,7 @@ function Empty({state, preview, error, tooLong}) {
 }
 
 function initial(sample) {
-  if(!sample) return {text:'',items:[],state:'start',selected:null};
-  const items=decode(sample.text,sample.corrections);
-  return {text:sample.text,items,state:'ready',selected:items[0]?.key??null};
+  return sample ? reviewed(sample.text,sample.corrections) : newDraft();
 }
 
 export default function Editor({sample=null,expires=null}) {
@@ -408,6 +566,11 @@ export default function Editor({sample=null,expires=null}) {
   const {text,items,state,selected}=draft;
   const [error,setError]=useState('');
   const [confirm,setConfirm]=useState(null);
+  const [minutes,setMinutes]=useState(null);
+  const [scale,setScale]=useState(1);
+  const [filter,setFilter]=useState('all');
+  const [showChanges,setShowChanges]=useState(false);
+  const exiting=useRef(false);
   const [jump,setJump]=useState(null);
   const editorRef=useRef(null);
   const fieldRef=useRef(null);
@@ -416,16 +579,25 @@ export default function Editor({sample=null,expires=null}) {
   const size=lengthOf(text);
   const tooLong=size>LIMIT;
   const busy=state==='busy';
-  const questions=items.filter(i=>i.needsReview).length;
+  const visible=useMemo(()=>filtered(items,filter),[items,filter]);
+  const active=visible.find(i=>i.key===selected)?.key??visible[0]?.key??null;
+  const hasWork=!!text && (!sample || sample.text!==text || draft.total!==items.length);
   const disabled=busy || !text.trim() || tooLong || !!(sample && sample.text!==text);
   useEffect(()=>()=>request.current?.abort(),[]);
+
+  function changeScale(next) {
+    if (next===scale) return;
+    const restore=readingPosition(fieldRef.current);
+    setScale(next);
+    requestAnimationFrame(restore);
+  }
 
   function snapshot() {
     const el=editorRef.current;
     // An edit cancels a pending request. Undo must never restore a spinner.
-    const stable = draft.beforeRun ?? (state==='error' ? {...draft,state:'edited'} : draft);
+    const stable=draft.beforeRun ?? draft;
     return {
-      draft:stable,
+      draft:stable,filter,showChanges,
       start:el.selectionStart, end:el.selectionEnd, direction:el.selectionDirection,
       top:fieldRef.current.scrollTop, sideTop:side.current.scrollTop
     };
@@ -445,6 +617,8 @@ export default function Editor({sample=null,expires=null}) {
     if (!result) return;
     beforeInput.current=null;
     restoring.current=result.target;
+    setFilter(result.target.filter);
+    setShowChanges(result.target.showChanges);
     setHistory(result.history);
     setDraft(result.target.draft);
     setJump(null);
@@ -465,6 +639,8 @@ export default function Editor({sample=null,expires=null}) {
     if (!locked) return;
     composition.current=beforeInput.current=restoring.current=null;
     setHistory(emptyHistory());
+    setConfirm(null);
+    setMinutes(null);
   },[locked]);
 
   // Use the same history for keyboard shortcuts, the native Edit menu and
@@ -489,7 +665,7 @@ export default function Editor({sample=null,expires=null}) {
         }
         return;
       }
-      beforeInput.current=snapshot();
+      beforeInput.current={...snapshot(),inputType:event.inputType};
     }
     window.addEventListener('keydown',keydown);
     el.addEventListener('beforeinput',before);
@@ -500,18 +676,38 @@ export default function Editor({sample=null,expires=null}) {
   });
 
   useEffect(()=>{
+    if (!hasWork) return;
+    function warn(event) {
+      if (exiting.current) return;
+      event.preventDefault();
+      event.returnValue=true;
+    }
+    window.addEventListener('beforeunload',warn);
+    return ()=>window.removeEventListener('beforeunload',warn);
+  },[hasWork]);
+
+  useEffect(()=>{
     if (sample || !until || locked) return;
-    const limit=()=>{ if (Date.now()>=until) setLocked(true); };
-    const timer=setTimeout(()=>setLocked(true),Math.max(0,until-Date.now()));
-    const restore=e=>{ if(e.persisted) location.reload(); };
+    let timer;
+    function checkTime() {
+      clearTimeout(timer);
+      const {minutes,wait}=sessionNotice(until,Date.now());
+      if (minutes===0) { setLocked(true); return; }
+      setMinutes(minutes);
+      timer=setTimeout(checkTime,wait);
+    }
+    checkTime();
+    const restore=e=>{
+      if (e.persisted) { exiting.current=true; location.reload(); }
+    };
     window.addEventListener('pageshow',restore);
-    document.addEventListener('visibilitychange',limit);
+    document.addEventListener('visibilitychange',checkTime);
     const channel=typeof BroadcastChannel!=='undefined' ? new BroadcastChannel('koetsu-access') : null;
-    if(channel)channel.onmessage=()=>window.location.replace('/');
+    if(channel)channel.onmessage=()=>{exiting.current=true;window.location.replace('/');};
     return ()=>{
       clearTimeout(timer);
       window.removeEventListener('pageshow',restore);
-      document.removeEventListener('visibilitychange',limit);
+      document.removeEventListener('visibilitychange',checkTime);
       channel?.close();
     };
   },[until,sample,locked]);
@@ -529,6 +725,7 @@ export default function Editor({sample=null,expires=null}) {
         channel.postMessage('logout');
         channel.close();
       }
+      exiting.current=true;
       window.location.replace('/');
     } catch {
       setLeaving(false);
@@ -540,12 +737,13 @@ export default function Editor({sample=null,expires=null}) {
     const composing=composition.current;
     if (finish) composition.current=null;
     if (!composing && text===value) return;
-    const before=composing || beforeInput.current || snapshot();
+    const selection=composing || beforeInput.current;
+    const before=selection || snapshot();
     beforeInput.current=null;
     request.current?.abort();
     request.current=null;
-    const next=sample && sample.text===value ? initial(sample) :
-      {text:value,items:[],selected:null,state:(before.draft.state==='start' && !sample || !value)?'start':'edited'};
+    const next=editText(before.draft,value,selection || undefined);
+    if (next.state==='start' && (!composing || finish)) { setFilter('all'); setShowChanges(false); }
     // Commit a Japanese IME conversion once, without saving intermediate kana.
     if (composing && !finish) {
       setJump(null);setError('');
@@ -558,28 +756,51 @@ export default function Editor({sample=null,expires=null}) {
   function clearManuscript() {
     if (!text || busy || leaving) return;
     beforeInput.current=composition.current=null;
-    commit(initial(null),snapshot());
+    commit(newDraft(),snapshot());
+    setFilter('all');setShowChanges(false);
     requestAnimationFrame(()=>editorRef.current?.focus({preventScroll:true}));
   }
 
-  function focusItem(key, fromText=false) {
-    setDraft(d=>({...d,selected:key}));
-    if (!fromText) {setJump({key});return;}
-    setJump(null);
-    const el=document.getElementById('finding-'+key);
-    if(!el || !side.current) return;
+  useLayoutEffect(()=>{
+    if (!jump || showChanges || !side.current) return;
+    const el=document.getElementById('finding-'+jump.key);
+    if (!el) return;
     const card=el.getBoundingClientRect(),panel=side.current.getBoundingClientRect();
-    if(card.top<panel.top+4 || card.bottom>panel.bottom-4)
+    if (card.top<panel.top+4 || card.bottom>panel.bottom-4)
       side.current.scrollTop+=card.top-panel.top-4;
+  },[jump,showChanges]);
+
+  function focusItem(key, fromText=false) {
+    if (showChanges) {
+      setShowChanges(false);
+      if (!visible.some(i=>i.key===key)) setFilter('all');
+    }
+    setDraft(d=>({...d,selected:key}));
+    setJump({key,fromText});
+  }
+
+  function chooseFilter(next) {
+    setFilter(next);
+    const rows=filtered(items,next);
+    const target=rows.find(i=>i.key===active)??rows[0];
+    if (target) focusItem(target.key);
+    else setJump(null);
+  }
+
+  function switchPanel(historyOpen) {
+    setShowChanges(historyOpen);
+    if (side.current) side.current.scrollTop=0;
+    setJump(!historyOpen && active!=null ? {key:active} : null);
+  }
+
+  function resolve(next) {
+    commit(next,snapshot());
+    if (next.selected!=null) setJump({key:next.selected});
   }
 
   function apply(item, options) {
     try {
-      if(!items.includes(item)) throw Error('原稿が変更されました。再度校閲してください。');
-      const updated=correct(text,items,item.key,options);
-      const next=updated.items.find(t=>t.key>item.key && t.start!==null) ??
-        updated.items.find(t=>t.start!==null);
-      commit({...updated,state:updated.items.length?'ready':'done',selected:next?.key??null},snapshot());
+      resolve(accept(draft,item,options,filter));
       return '';
     } catch (e) {
       if(!options?.approved)setError(e.message);
@@ -588,8 +809,19 @@ export default function Editor({sample=null,expires=null}) {
   }
 
   function dismiss(item) {
-    if(!items.includes(item)) return;
-    commit(dismissFinding(draft,item.key),snapshot());
+    if (items.includes(item)) resolve(skip(draft,item.key,filter));
+  }
+
+  function undoChange(entry) {
+    try {
+      const next=revert(draft,entry);
+      commit(next,snapshot());
+      if (!entry.previous) {
+        setShowChanges(false);
+        if (!filtered(next.items,filter).some(i=>i.key===entry.item.key)) setFilter('all');
+        setJump({key:entry.item.key});
+      }
+    } catch(e) { setError(e.message); }
   }
 
   function edit(item) {
@@ -604,7 +836,8 @@ export default function Editor({sample=null,expires=null}) {
     setJump(null);setError('');
     const controller=new AbortController();
     request.current=controller;
-    setDraft({text,items:[],state:'busy',selected:null,beforeRun:draft});
+    setShowChanges(false);
+    setDraft({...newDraft(text),state:'busy',beforeRun:draft});
     try {
       if(sample) {
         // Only the offline example simulates the wait. The real workflow has no artificial delay.
@@ -612,7 +845,9 @@ export default function Editor({sample=null,expires=null}) {
         if (controller.signal.aborted || request.current!==controller) return;
         if(side.current)side.current.scrollTop=0;
         if(fieldRef.current)fieldRef.current.scrollTop=0;
-        setDraft(initial(sample));
+        setFilter('all');
+        setDraft(reviewed(text,sample.corrections,draft.changes));
+        setHistory(h=>({...h,future:[]}));
         return;
       }
       const response=await fetch('/api/proofread',{method:'POST', signal:controller.signal,
@@ -620,56 +855,62 @@ export default function Editor({sample=null,expires=null}) {
       const result=await response.json();
       if(request.current!==controller)return;
       if(response.status===401) {
-        setDraft({text,items:[],state:'edited',selected:null});
+        setDraft(draft);
         setLocked(true);
         return;
       }
       if(!response.ok) {
         setError(result.error || '接続先とワークフローの公開状態を確認してください。');
-        setDraft({text,items:[],state:'error',selected:null});
+        setDraft(draft);
         return;
       }
-      const rows=decode(text,result.corrections);
+      const next=reviewed(text,result.corrections,draft.changes);
       if(fieldRef.current)fieldRef.current.scrollTop=0; if(side.current)side.current.scrollTop=0;
-      setDraft({text,items:rows,selected:rows[0]?.key??null,state:rows.length?'ready':'clear'});
+      setFilter('all');
+      setDraft(next);
+      setHistory(h=>({...h,future:[]}));
     } catch {
       if(controller.signal.aborted || request.current!==controller)return;
       setError('接続状況と校閲結果の形式を確認して、もう一度お試しください。');
-      setDraft({text,items:[],state:'error',selected:null});
+      setDraft(draft);
     } finally { if (request.current===controller)request.current=null; }
   }
 
   if (locked) return <Login onUnlock={next=>{setUntil(next);setLocked(false);}}/>;
   return <div className="app">
-    <Masthead preview={!!sample} busy={busy} disabled={disabled} onRun={run} onLogout={logout} leaving={leaving}/>
+    <Masthead preview={!!sample} busy={busy} disabled={disabled} onRun={run} onLogout={logout} leaving={leaving} scale={scale} onScale={changeScale}/>
+    {minutes>0 && <div className="expiry-notice" role="status">
+      <Icon name="clock" size={16}/>ログイン期限まで残り{minutes}分です。再ログイン後もこのタブで作業を続けられます。
+    </div>}
     <main className="workspace">
-      <section className="paper" aria-label="原稿">
+      <section className="paper" data-scale={scale} aria-label="原稿">
         <div className="paper-head">
           <h2><Icon name="paper" size={21}/><label htmlFor="manuscript">原稿</label></h2>
           <HistoryButtons history={history} disabled={busy || leaving} onStep={move}/>
           <span id="counter" className={tooLong?'over':''}><b>{size.toLocaleString('ja-JP')}</b> / 10,000字</span>
           <ManuscriptButtons text={text} busy={busy} leaving={leaving} onClear={()=>setConfirm('clear')}/>
         </div>
-        <MarkedText text={text} items={items} selected={selected} editorRef={editorRef} fieldRef={fieldRef} jump={jump}
+        <MarkedText text={text} items={showChanges?items:visible} selected={showChanges?null:active} editorRef={editorRef} fieldRef={fieldRef} jump={jump}
           onCompositionStart={()=>{beforeInput.current=null;composition.current=snapshot();}}
           onCompositionEnd={e=>change(e.currentTarget.value,true)}
           onChange={change} onFocusItem={key=>focusItem(key,true)}/>
       </section>
-      <aside className="sidebar" aria-labelledby="side-heading">
-        <div className="side-head">
-          <h2 id="side-heading"><Icon name="notes" size={21}/>指摘内容</h2>
-          <div className="legend" aria-live="polite">
-            {items.length>0 && <>
-              <span className="key">修正候補 <b>{items.length-questions}</b></span>
-              <span className="key question">要確認 <b>{questions}</b></span>
-            </>}
-          </div>
-        </div>
+      <Splitter fieldRef={fieldRef}/>
+      <aside className="sidebar" id="findings" aria-label="校閲結果">
+        {busy ? <div className="side-head"><h2><Icon name="notes"/>指摘内容</h2></div> :
+          <ReviewTools draft={draft} filter={filter} onFilter={chooseFilter} active={active} visible={visible}
+            onNavigate={dir=>{const next=neighbor(visible,active,dir);if(next)focusItem(next.key);}}
+            showChanges={showChanges} onPanel={switchPanel}/>}
         <div className="list" ref={side}>
-          {items.length>0 && error && <p className="inline-error" role="alert">{error}</p>}
-          {items.length>0 ? items.map((item,i)=><Finding key={item.key} item={item} number={String(i+1).padStart(2,'0')}
-            selected={item.key===selected} onSelect={focusItem} onEdit={edit} onDismiss={dismiss}/>) :
-            <Empty state={state} preview={!!sample} error={error} tooLong={tooLong}/>}
+          {(items.length>0 || showChanges) && (error || tooLong) &&
+            <p className="inline-error" role="alert">{error || '10,000字を超えています。原稿を分けてください。'}</p>}
+          {showChanges ? <ChangeList draft={draft} onRevert={undoChange}/> :
+            visible.length ? visible.map(item=><Finding key={item.key} item={item} number={String(item.key+1).padStart(2,'0')}
+              selected={item.key===active} onSelect={focusItem} onEdit={edit} onDismiss={dismiss}/>) :
+            items.length ? <div className="empty" role="status">
+              <h3>{filter==='review'?'要確認の指摘':'修正候補'}はありません</h3>
+              <button className="show-all" onClick={()=>chooseFilter('all')}>すべての指摘を見る</button>
+            </div> : <Empty state={state} preview={!!sample} error={error} tooLong={tooLong}/>}
         </div>
       </aside>
     </main>

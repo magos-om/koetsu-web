@@ -13,6 +13,8 @@ function Icon({name, size=20, className=''}) {
     arrow: <path d="M3 12h17m-6-6 6 6-6 6"/>,
     undo: <path d="M9 5 3.5 10.5 9 16m-5.5-5.5H14a6.5 6.5 0 0 1 6.5 6.5v1.5"/>,
     redo: <path d="m15 5 5.5 5.5L15 16m5.5-5.5H10A6.5 6.5 0 0 0 3.5 17v1.5"/>,
+    copy: <><path d="M4 17H3.7A1.7 1.7 0 0 1 2 15.3V3.7A1.7 1.7 0 0 1 3.7 2h9.6A1.7 1.7 0 0 1 15 3.7V4"/><rect x="7" y="6.5" width="13" height="15.5" rx="1.7"/></>,
+    trash: <path fill="currentColor" stroke="none" d="M9.4 2.5h5.2l1 1.5H20v2H4V4h4.4l1-1.5ZM5.9 7.5h12.2l-.7 12.1a2 2 0 0 1-2 1.9H8.6a2 2 0 0 1-2-1.9l-.7-12.1Z"/>,
     caution: <><path d="M10.3 4.7a1.95 1.95 0 0 1 3.4 0l8 13.2a1.97 1.97 0 0 1-1.7 3H4a1.97 1.97 0 0 1-1.7-3z"/><path d="M12 9v5M12 17v.1" strokeWidth="2.3"/></>,
     close: <path d="m6 6 12 12M18 6 6 18"/>,
     check: <><circle cx="12" cy="12" r="9.5"/><path d="m7.8 12.4 2.8 2.8 5.7-6.3"/></>,
@@ -143,17 +145,95 @@ function HistoryButtons({history, disabled, onStep}) {
   </div>;
 }
 
-function ReviewDialog({item, onDismiss, onApprove}) {
+async function copyManuscript(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+  // Some local HTML viewers only support copying a selection.
+  const field=document.createElement('textarea');
+  field.value=text;
+  field.readOnly=true;
+  field.style.cssText='position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
+  const previous=document.activeElement;
+  document.body.appendChild(field);
+  try {
+    field.focus({preventScroll:true});
+    field.select();
+    if (!document.execCommand('copy')) throw Error('Copy unavailable');
+  } finally {
+    field.remove();
+    previous?.focus({preventScroll:true});
+  }
+}
+
+function ManuscriptButtons({text, busy, leaving, onClear}) {
+  const [notice,setNotice]=useState('');
+  const attempt=useRef(0);
+  const timer=useRef(null);
+  useEffect(()=>{
+    setNotice('');
+    return ()=>{attempt.current++;clearTimeout(timer.current);};
+  },[text]);
+
+  async function copy() {
+    const id=++attempt.current;
+    clearTimeout(timer.current);
+    let result;
+    try {
+      await copyManuscript(text);
+      result='copied';
+    } catch {
+      result='failed';
+    }
+    if (attempt.current!==id) return;
+    setNotice(result);
+    timer.current=setTimeout(()=>setNotice(''),result==='copied'?1800:5000);
+  }
+  return <div className="manuscript-actions" role="group" aria-label="原稿の操作">
+    <button type="button" className="copy-text" title="全文コピー" aria-label="全文コピー"
+      disabled={!text || leaving} onClick={copy}>
+      <Icon name={notice==='copied'?'tick':'copy'} size={21}/>
+    </button>
+    <button type="button" className="clear-text" title="全文削除" aria-label="全文削除"
+      disabled={!text || busy || leaving} aria-haspopup="dialog" onClick={onClear}>
+      <Icon name="trash" size={20}/>
+    </button>
+    <span className={'copy-status '+notice} role="status" aria-atomic="true">
+      {notice==='copied'?'全文をコピーしました':notice==='failed'?'コピーできませんでした。原稿を全選択して手動でコピーしてください。':''}
+    </span>
+  </div>;
+}
+
+function useConfirmationDialog() {
   const dialog = useRef(null);
-  const [manual,setManual] = useState('');
-  const [error,setError] = useState('');
-  const missing = item.correction === null;
   useEffect(()=>{
     const el = dialog.current;
     el.showModal();
     el.querySelector('.cancel').focus();
     return ()=>{ el.close(); };
   },[]);
+  return dialog;
+}
+
+function ClearDialog({onDismiss, onApprove}) {
+  const dialog=useConfirmationDialog();
+  return <dialog className="confirm clear-dialog" ref={dialog} aria-labelledby="clear-title" aria-describedby="clear-detail"
+    onCancel={e=>{e.preventDefault();onDismiss();}}>
+    <div className="confirm-head">
+      <div className="attention"><Icon name="trash" size={21}/></div>
+      <h2 id="clear-title">原稿を全文削除しますか？</h2>
+    </div>
+    <p id="clear-detail">指摘とマーカーも消えます。削除後は「戻す」で復元できます。</p>
+    <div className="confirm-actions">
+      <button type="button" className="cancel" onClick={onDismiss}>キャンセル</button>
+      <button type="button" className="approve" onClick={onApprove}>削除する</button>
+    </div>
+  </dialog>;
+}
+
+function ReviewDialog({item, onDismiss, onApprove}) {
+  const dialog=useConfirmationDialog();
+  const [manual,setManual] = useState('');
+  const [error,setError] = useState('');
+  const missing = item.correction === null;
   function submit(){
     const message=onApprove(manual);
     if(message) setError(message);
@@ -475,6 +555,13 @@ export default function Editor({sample=null,expires=null}) {
     } else commit(next,before);
   }
 
+  function clearManuscript() {
+    if (!text || busy || leaving) return;
+    beforeInput.current=composition.current=null;
+    commit(initial(null),snapshot());
+    requestAnimationFrame(()=>editorRef.current?.focus({preventScroll:true}));
+  }
+
   function focusItem(key, fromText=false) {
     setDraft(d=>({...d,selected:key}));
     if (!fromText) {setJump({key});return;}
@@ -561,6 +648,7 @@ export default function Editor({sample=null,expires=null}) {
           <h2><Icon name="paper" size={21}/><label htmlFor="manuscript">原稿</label></h2>
           <HistoryButtons history={history} disabled={busy || leaving} onStep={move}/>
           <span id="counter" className={tooLong?'over':''}><b>{size.toLocaleString('ja-JP')}</b> / 10,000字</span>
+          <ManuscriptButtons text={text} busy={busy} leaving={leaving} onClear={()=>setConfirm('clear')}/>
         </div>
         <MarkedText text={text} items={items} selected={selected} editorRef={editorRef} fieldRef={fieldRef} jump={jump}
           onCompositionStart={()=>{beforeInput.current=null;composition.current=snapshot();}}
@@ -585,7 +673,8 @@ export default function Editor({sample=null,expires=null}) {
         </div>
       </aside>
     </main>
-    {confirm && <ReviewDialog item={confirm} onDismiss={()=>setConfirm(null)}
+    {confirm==='clear' ? <ClearDialog onDismiss={()=>setConfirm(null)} onApprove={clearManuscript}/> :
+      confirm && <ReviewDialog item={confirm} onDismiss={()=>setConfirm(null)}
       onApprove={manual=>apply(confirm,{approved:true,manual})}/>}
   </div>;
 }
